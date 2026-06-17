@@ -1,45 +1,41 @@
-#!/usr/bin/env bash
-# system_triage: Quick server health diagnostics and disk alerting
-# Usage: ./system_triage.sh
+#!/bin/bash
+# Local server diagnostics and disk capacity alerting
 
 THRESHOLD=80
 LOG_FILE="/var/log/system_triage.log"
 TIMESTAMP=$(date "+%Y-%m-%d %H:%M:%S")
 
-echo "=== SYSTEM TRIAGE REPORT | $TIMESTAMP ==="
+echo "--- SYSTEM TRIAGE REPORT | $TIMESTAMP ---"
 
-# --- Memory ---
-echo -e "\n[+] Memory Utilization:"
-free -h | awk '
-    NR==1 {print "      " $1 "       " $2 "       " $3}
-    NR==2 {print "Mem:  " $2 "       " $3 "       " $4}
-    NR==3 {print "Swap: " $2 "       " $3}
-'
+echo ""
+echo "==> Memory & Swap Utilization:"
+free -h
+echo ""
 
-# --- CPU Processes ---
-echo -e "\n[+] Top 5 CPU-Consuming Processes:"
-echo "PID    %CPU  COMMAND"
-ps aux --sort=-%cpu | awk 'NR>1 && NR<=6 {printf "%-6s %-5s %-20s\n", $2, $3, $11}'
+echo "==> Top 5 CPU-Consuming Processes:"
+ps aux --sort=-%cpu | awk 'NR<=6 {print $2, $3, $11}' | column -t
+echo ""
 
-# --- Storage & Alerting ---
-echo -e "\n[+] Disk Usage Analysis:"
-echo "Filesystem      Size  Used  Avail  Use%"
+echo "==> Disk Usage Analysis:"
+# Show header first, then local filesystems
+df -h | head -n 1
+df -h | grep '^/dev/'
 
-df -h | grep -E '^/dev/' | while read -r line; do
-    echo "$line" | awk '{printf "%-15s %-5s %-5s %-6s %-s\n", $1, $2, $3, $5, $6}'
-    
-    DISK_USAGE=$(echo "$line" | awk '{print $5}' | sed 's/%//')
-    MOUNT_POINT=$(echo "$line" | awk '{print $6}')
-    
-    if [ "$DISK_USAGE" -gt "$THRESHOLD" ]; then
-        ALERT_MSG="[ALERT] $TIMESTAMP - $MOUNT_POINT is at ${DISK_USAGE}%"
+echo ""
+echo "==> Storage Alert Scanning:"
+# Parse space and mount point fields directly in the loop head to avoid subshells
+df -h | grep '^/dev/' | awk '{print $5, $6}' | sed 's/%//' | while read -r usage mount; do
+    if [ "$usage" -gt "$THRESHOLD" ]; then
+        ALERT_MSG="[ALERT] $TIMESTAMP - Storage capacity breached on $mount ($usage%)"
         
+        # Route to log or scream failure to stderr if permissions are blocked
         if echo "$ALERT_MSG" >> "$LOG_FILE" 2>/dev/null; then
-            echo -e "  \033[0;31m! WARNING: High usage on $MOUNT_POINT. Alert logged.\033[0m"
+            echo "  WARNING: High storage volume detected on $mount." >&2
         else
-            echo -e "  \033[0;31m! WARNING: High usage on $MOUNT_POINT. (Log write failed).\033[0m"
+            echo "  WARNING: High storage volume on $mount (Log file write permission denied)." >&2
         fi
     fi
 done
 
-echo -e "\n=== REPORT COMPLETE ==="
+echo ""
+echo "--- DIAGNOSTICS COMPLETE ---"
