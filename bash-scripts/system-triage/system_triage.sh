@@ -1,41 +1,33 @@
-#!/bin/bash
-# Local server diagnostics and disk capacity alerting
+#!/usr/bin/env bash
+# Quick health report with disk usage alerts.
+# Usage: ./system_triage.sh   (sudo to write the log file)
+set -uo pipefail
 
-THRESHOLD=80
-LOG_FILE="/var/log/system_triage.log"
-TIMESTAMP=$(date "+%Y-%m-%d %H:%M:%S")
+THRESHOLD="${THRESHOLD:-80}"
+LOG_FILE="${LOG_FILE:-/var/log/system_triage.log}"
+TIMESTAMP=$(date '+%Y-%m-%d %H:%M:%S')
 
-echo "--- SYSTEM TRIAGE REPORT | $TIMESTAMP ---"
+echo "--- SYSTEM TRIAGE | $TIMESTAMP ---"
 
-echo ""
-echo "==> Memory & Swap Utilization:"
+printf '\n==> Memory and swap:\n'
 free -h
-echo ""
 
-echo "==> Top 5 CPU-Consuming Processes:"
-ps aux --sort=-%cpu | awk 'NR<=6 {print $2, $3, $11}' | column -t
-echo ""
+printf '\n==> Top 5 processes by CPU:\n'
+ps -eo pid,pcpu,pmem,comm --sort=-pcpu | head -n 6
 
-echo "==> Disk Usage Analysis:"
-# Show header first, then local filesystems
-df -h | head -n 1
-df -h | grep '^/dev/'
+# -P keeps one line per filesystem; skip memory and read-only image mounts
+disks=$(df -P -h -x tmpfs -x devtmpfs -x squashfs -x overlay 2>/dev/null)
+[[ -n $disks ]] || disks=$(df -P -h)
 
-echo ""
-echo "==> Storage Alert Scanning:"
-# Parse space and mount point fields directly in the loop head to avoid subshells
-df -h | grep '^/dev/' | awk '{print $5, $6}' | sed 's/%//' | while read -r usage mount; do
-    if [ "$usage" -gt "$THRESHOLD" ]; then
-        ALERT_MSG="[ALERT] $TIMESTAMP - Storage capacity breached on $mount ($usage%)"
-        
-        # Route to log or scream failure to stderr if permissions are blocked
-        if echo "$ALERT_MSG" >> "$LOG_FILE" 2>/dev/null; then
-            echo "  WARNING: High storage volume detected on $mount." >&2
-        else
-            echo "  WARNING: High storage volume on $mount (Log file write permission denied)." >&2
-        fi
+printf '\n==> Disk usage:\n%s\n' "$disks"
+
+printf '\n==> Storage alerts (above %s%%):\n' "$THRESHOLD"
+tail -n +2 <<< "$disks" | while read -r _ _ _ _ usage mount; do
+    usage=${usage%\%}
+    [[ $usage =~ ^[0-9]+$ ]] || continue
+    if (( usage > THRESHOLD )); then
+        msg="[ALERT] $TIMESTAMP - $mount is at $usage%"
+        echo "  $msg"
+        { echo "$msg" >> "$LOG_FILE"; } 2>/dev/null || echo "  (could not write $LOG_FILE)" >&2
     fi
 done
-
-echo ""
-echo "--- DIAGNOSTICS COMPLETE ---"

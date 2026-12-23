@@ -1,82 +1,71 @@
 #!/usr/bin/env python3
-"""
-System User Provisioning and Security Audit Utility.
-Safely checks local system accounts and generates secure staging configurations.
-"""
+"""Create Linux accounts from a list, with temporary passwords.
 
+Usage: user_provisioner.py [users.txt] [--apply]
+Without --apply it only reports what it would do.
+"""
+import argparse
 import os
-import sys
+import pwd
+import re
 import secrets
 import string
+import subprocess
+import sys
+from pathlib import Path
 
-USER_LIST_FILE = "new_users.txt"
-PASSWORD_LENGTH = 14
+# lowercase letter or _ first, then lowercase, digits, _ or -, 32 characters at most
+USERNAME = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
+ALPHABET = string.ascii_letters + string.digits + "!@#$^*()-_=+"
 
-def get_existing_users():
-    """Parses /etc/passwd to get a set of all existing system usernames."""
-    existing_users = set()
+
+def exists(username):
     try:
-        with open("/etc/passwd", "r") as f:
-            for line in f:
-                # /etc/passwd fields are colon-separated; index 0 is the username
-                if line.strip() and not line.startswith("#"):
-                    parts = line.split(":")
-                    if parts:
-                        existing_users.add(parts[0])
-    except IOError as e:
-        print(f"Error: Unable to read /etc/passwd: {e}", file=sys.stderr)
-        sys.exit(1)
-    return existing_users
+        pwd.getpwnam(username)
+        return True
+    except KeyError:
+        return False
 
-def generate_secure_password(length=14):
-    """Generates a highly secure random string for temporary account staging."""
-    # Combines letters, digits, and safe punctuation marks
-    alphabet = string.ascii_letters + string.digits + "!@#$^*()-_=+"
-    return "".join(secrets.choice(alphabet) for _ in range(length))
+
+def create_user(username):
+    password = "".join(secrets.choice(ALPHABET) for _ in range(14))
+    subprocess.run(["useradd", "--create-home", username], check=True)
+    # Sent through stdin so the password never appears in the process list
+    subprocess.run(["chpasswd"], input=f"{username}:{password}\n", text=True, check=True)
+    subprocess.run(["chage", "--lastday", "0", username], check=True)  # change at first login
+    return password
+
 
 def main():
-    print("--- SYSTEM ACCOUNT AUDIT & PROVISIONING TOOL ---")
-    
-    # 1. Enforce root/sudo check since reading /etc/passwd or provisioning requires privileges
-    if os.getuid() != 0:
-        print("Warning: Running without root privileges. Audit mode only.", file=sys.stderr)
-        print("-----------------------------------------------------------\n")
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("file", nargs="?", default="new_users.txt")
+    parser.add_argument("--apply", action="store_true", help="create the accounts")
+    args = parser.parse_args()
 
-    # 2. Check for the input file template
-    if not os.path.exists(USER_LIST_FILE):
-        with open(USER_LIST_FILE, "w") as f:
-            f.write("# Add one username per line\njdoe\nsmith_b\n")
-        print(f"[!] Target list '{USER_LIST_FILE}' not found. Created a template file.")
-        print("[!] Please populate it with desired usernames and re-run.\n")
-        sys.exit(0)
+    path = Path(args.file)
+    if not path.exists():
+        sys.exit(f"Error: {path} not found. Put one username per line in it.")
+    if args.apply and os.geteuid() != 0:
+        sys.exit("Error: --apply needs root.")
 
-    # 3. Read raw users from input file
-    with open(USER_LIST_FILE, "r") as f:
-        requested_users = [line.strip() for line in f if line.strip() and not line.startswith("#")]
-
-    if not requested_users:
-        print("No valid target accounts parsed from input file.")
-        sys.exit(0)
-
-    # 4. Audit against current active system accounts
-    system_accounts = get_existing_users()
-    print(f"[*] Auditing {len(requested_users)} requested accounts against local environment...")
-    print("-----------------------------------------------------------")
-
-    for username in requested_users:
-        # Validate username format basics (no spaces or weird symbols)
-        if not username.isalnum() and "_" not in username and "-" not in username:
-            print(f"  [REJECTED] '{username}' contains illegal special characters.")
-            continue
-
-        if username in system_accounts:
-            print(f"  [CONFLICT] User '{username}' already exists on this system.")
+    lines = (line.strip() for line in path.read_text().splitlines())
+    failed = 0
+    for name in (n for n in lines if n and not n.startswith("#")):
+        if not USERNAME.fullmatch(name):
+            print(f"[REJECTED] {name!r}: invalid username")
+        elif exists(name):
+            print(f"[EXISTS]   {name}")
+        elif not args.apply:
+            print(f"[WOULD ADD] {name}")
         else:
-            # Generate temporary secure credentials
-            temp_pass = generate_secure_password(PASSWORD_LENGTH)
-            print(f"  [STAGED]   User '{username}' is clear. Temp Password: {temp_pass}")
+            try:
+                print(f"[CREATED]  {name}  temporary password: {create_user(name)}")
+            except subprocess.CalledProcessError as error:
+                print(f"[FAILED]   {name}: {error}", file=sys.stderr)
+                failed += 1
 
-    print("\n--- PROVISIONING AUDIT COMPLETE ---")
+    sys.exit(1 if failed else 0)
+
 
 if __name__ == "__main__":
     main()
