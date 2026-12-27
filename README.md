@@ -14,7 +14,7 @@ Small Linux administration scripts in Bash and Python, plus PowerShell scripts f
 
 Requirements: Linux, Bash and Python 3 for the Linux scripts; Windows PowerShell for the `.ps1` files.
 
-## PowerShell
+## PowerShell (not yet tested on a domain controller)
 
 | Script | What it does |
 | --- | --- |
